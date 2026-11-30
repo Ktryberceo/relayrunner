@@ -21,6 +21,11 @@ const EMAILS: Record<string, { label: string; description: string }> = {
     description:
       "When something in a workspace you own or admin stops working, like the GitHub App being paused.",
   },
+  "weekly-digest": {
+    label: "Weekly CI digest",
+    description:
+      "On Mondays, last week's CI minutes, spend and what changed, for each workspace you own or admin.",
+  },
   feedback: {
     label: "Feedback",
     description: "When someone sends feedback from the dashboard or an agent.",
