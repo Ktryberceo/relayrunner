@@ -32,6 +32,7 @@ import { Link, useRouter } from "@tanstack/react-router";
 import {
   CheckIcon,
   ChevronDownIcon,
+  CircleSlashIcon,
   GripVerticalIcon,
   MoreHorizontalIcon,
   PlusIcon,
@@ -47,11 +48,14 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { TipHead, TipNote, TipRow } from "@/components/chart-parts";
+import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { utcShortDate } from "@/lib/time-zone";
 import { hasQuota, type AccountUsage } from "@/lib/actions-usage";
 import {
   barMarks,
+  capReached,
   capText,
   type Handoff,
   handoffText,
@@ -60,6 +64,7 @@ import {
 } from "@/lib/spend-caps";
 import {
   counted,
+  type DirectMinutes,
   type FreeMinutes,
   type FreeMinutesByProvider,
   noFreeMinutes,
@@ -413,6 +418,8 @@ function StepCard({
   const withQuota = accounts.filter(hasQuota);
   // The free minutes this step's provider counts, if it's one that does.
   const free = isFreeMinutesProvider(step.key) ? (freeMinutes[step.key] ?? null) : null;
+  // Its own cap is used up, so jobs go past it until the month resets, whatever the steps above do.
+  const closed = capReached(step, accounts, freeMinutes, spend);
 
   return (
     <li
@@ -447,7 +454,13 @@ function StepCard({
         </div>
       )}
       <div
-        className={cn("rounded-lg border bg-card", isDragging && "shadow-lg ring-1 ring-ring/40")}
+        className={cn(
+          "rounded-lg border",
+          // A closed step drops its fill for a dashed edge, so it stands apart from the steps that
+          // take jobs.
+          closed ? "border-dashed" : "bg-card",
+          isDragging && "shadow-lg ring-1 ring-ring/40",
+        )}
       >
         <div className="flex flex-wrap items-center gap-2.5 py-2.5 pr-2.5 pl-2">
           {editable ? (
@@ -475,13 +488,21 @@ function StepCard({
                   Next job
                 </span>
               )}
-              {verdict?.state === "skipped" && (
-                <span
-                  title={verdict.reason}
-                  className="rounded-full border px-2 text-[11.5px] text-muted-foreground"
-                >
-                  Skipped
+              {closed ? (
+                <span className="flex items-center gap-1 text-xs text-[var(--rr-run)]">
+                  <CircleSlashIcon aria-hidden className="size-3.5" />
+                  Skipped until {nextCycle(new Date().toISOString())}
                 </span>
+              ) : (
+                verdict?.state === "skipped" && (
+                  <span
+                    title={verdict.reason}
+                    className="flex items-center gap-1 text-xs text-muted-foreground"
+                  >
+                    <CircleSlashIcon aria-hidden className="size-3.5" />
+                    Skipped
+                  </span>
+                )
               )}
             </div>
             {step.key === "machine" && (
@@ -932,6 +953,8 @@ type UsageBar = {
   /** What the minutes are, for screen readers, and how the caption counts them. */
   kind: string;
   unit: string;
+  /** The minutes from jobs that skipped the router, which the cap can't hold back. */
+  direct?: DirectMinutes;
 };
 
 const accountBar = (account: AccountUsage, many: boolean): UsageBar => ({
@@ -956,6 +979,11 @@ function UsageBars({ bars, percent }: { bars: UsageBar[]; percent: number }) {
           (bar.quotaMinutes * percent) / 100,
           bar.quotaMinutes,
         );
+        // Under a minute from skipped jobs isn't worth a line.
+        const directShare =
+          bar.direct && bar.direct.minutes >= 0.5 && bar.usedMinutes > 0
+            ? bar.direct.minutes / bar.usedMinutes
+            : 0;
         return (
           <div key={bar.id} className="grid max-w-sm gap-1.5">
             <div
@@ -965,11 +993,19 @@ function UsageBars({ bars, percent }: { bars: UsageBar[]; percent: number }) {
             >
               <div
                 className={cn(
-                  "absolute inset-y-0 left-0 rounded-full",
+                  "absolute inset-y-0 left-0 flex overflow-hidden rounded-full",
                   used >= percent ? "bg-[var(--rr-run)]" : "bg-[var(--rr-idle)]",
                 )}
                 style={{ width: `${marks.fill}%` }}
-              />
+              >
+                {/* Routed minutes solid, then the ones that skipped the router hatched. */}
+                {directShare > 0 && (
+                  <span
+                    className="ml-auto h-full"
+                    style={{ width: `${directShare * 100}%`, background: DIRECT_HATCH }}
+                  />
+                )}
+              </div>
               <div
                 className="absolute -inset-y-1 w-0.5 rounded-full bg-foreground"
                 style={{ left: `calc(${marks.tick}% - 1px)` }}
@@ -981,10 +1017,62 @@ function UsageBars({ bars, percent }: { bars: UsageBar[]; percent: number }) {
               {bar.quotaMinutes.toLocaleString("en-US")} {bar.unit} · cap{" "}
               {minutes((bar.quotaMinutes * percent) / 100)} · resets {nextCycle(bar.cycleStart)}
             </p>
+            {used >= percent && <CapReached resets={nextCycle(bar.cycleStart)} />}
+            {directShare > 0 && <DirectLine direct={bar.direct!} />}
           </div>
         );
       })}
     </div>
+  );
+}
+
+/** A step whose cap is used up: the Router passes every job on until the month resets. */
+function CapReached({ resets }: { resets: string }) {
+  return (
+    <p className="text-xs text-foreground">
+      Cap reached. Raise or remove it to use this step before {resets}.
+    </p>
+  );
+}
+
+// Stripes over a bar's fill for the minutes the router never saw.
+const DIRECT_HATCH =
+  "repeating-linear-gradient(-45deg, transparent 0 2px, color-mix(in oklab, var(--background) 65%, transparent) 2px 4px)";
+
+/**
+ * The minutes from jobs that ask for a provider by name, so no relay sends them and no cap holds them
+ * back. Hovering names the busiest of those jobs.
+ */
+function DirectLine({ direct }: { direct: DirectMinutes }) {
+  return (
+    <p className="text-xs text-muted-foreground">
+      <HoverCard openDelay={150}>
+        <HoverCardTrigger asChild>
+          <button
+            type="button"
+            className="cursor-default underline decoration-dotted underline-offset-2 focus-visible:outline-2 focus-visible:outline-ring"
+          >
+            {minutes(direct.minutes)} min skipped the router
+          </button>
+        </HoverCardTrigger>
+        <HoverCardContent className="w-80 text-xs">
+          <TipHead title="Jobs that skip the router" />
+          <TipNote>
+            They ask for this provider by name in runs-on. Route them to keep them under the cap.
+          </TipNote>
+          <div className="mt-2 grid gap-1">
+            {direct.jobs.map((job) => (
+              <TipRow
+                key={`${job.repository}:${job.workflow}:${job.job}`}
+                label={[job.repository, job.workflow, job.job].filter(Boolean).join(" › ")}
+                value={`${minutes(job.minutes)} min`}
+              />
+            ))}
+          </div>
+        </HoverCardContent>
+      </HoverCard>
+      . Caps only hold routed jobs.
+    </p>
   );
 }
 
@@ -1050,6 +1138,7 @@ function SpendBar({
           {spentUsd > capUsd ? `${usd(spentUsd - capUsd)} over` : `${usd(capUsd - spentUsd)} left`}{" "}
           · resets {resets}
         </p>
+        {spentUsd >= capUsd && <CapReached resets={resets} />}
       </div>
     </div>
   );
@@ -1082,6 +1171,7 @@ function FreeMinutesUsage({
               cycleStart: free.cycleStart,
               kind: "free minutes",
               unit: "free min",
+              direct: free.direct,
             },
           ]}
           percent={percent}
