@@ -1,7 +1,11 @@
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import { BASE_BOOK, BASE_PRICES, priceBook, rateName } from "./prices.ts";
 import { runnerCatalog } from "./runner-catalog.ts";
 import { RUNNER_TABLE_ROWS } from "./runner-table.ts";
+
+// Prices change on set days, so pin the clock: these tests check the prices in force on this day.
+// Bump it when a test needs a price that starts later.
+vi.hoisted(() => vi.setSystemTime(new Date("2026-12-01T12:00:00Z")));
 
 describe("runnerCatalog", () => {
   test("lists GitHub's larger runners next to its standard ones", () => {

@@ -1,5 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { PLANS, RUNNER_CLOUD_IDS, startsAt, twoVcpuMinute } from "./plans.ts";
+
+// Prices change on set days, so pin the clock: these tests check the prices in force on this day.
+// Bump it when a test needs a price that starts later.
+vi.hoisted(() => vi.setSystemTime(new Date("2026-12-01T12:00:00Z")));
 
 describe("plans", () => {
   it("offers the third-party runner clouds, not GitHub", () => {
